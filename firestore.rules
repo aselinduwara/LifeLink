@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signed() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function account(id) { return get(/databases/$(db)/documents/users/$(id)).data; }
+    function verified() { return signed() && account(me()).verified == true; }
+    function staff() { return verified() && account(me()).role in ['staff','admin']; }
+    function admin() { return staff() && account(me()).role == 'admin'; }
+    function changed(fields) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields); }
+    function group(b) { return b in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']; }
+    function district(d) {
+      return d in ['Ampara','Anuradhapura','Badulla','Batticaloa','Colombo','Galle','Gampaha','Hambantota',
+        'Jaffna','Kalutara','Kandy','Kegalle','Kilinochchi','Kurunegala','Mannar','Matale','Matara',
+        'Monaragala','Mullaitivu','Nuwara Eliya','Polonnaruwa','Puttalam','Ratnapura','Trincomalee','Vavuniya'];
+    }
+    function validProfile(p) {
+      return p.keys().hasOnly(['role','name','district','blood_group','available','screening_ready','verified'])
+        && p.name is string && p.name.size() > 0 && p.name.size() <= 100 && district(p.district)
+        && p.available is bool && p.screening_ready is bool && p.verified is bool
+        && (p.role == 'donor' ? group(p.blood_group) : p.blood_group == '' && !p.available && !p.screening_ready);
+    }
+    match /users/{uid} {
+      allow read: if signed() && (uid == me() || staff() ||
+        (verified() && account(me()).role == 'requester' && resource.data.role == 'donor'
+          && resource.data.verified && resource.data.available));
+      allow create: if signed() && uid == me() && validProfile(request.resource.data)
+        && request.resource.data.role in ['donor','requester'] && !request.resource.data.verified;
+      allow update: if signed() && validProfile(request.resource.data) &&
+        ((uid == me() && changed(['name','district','blood_group','available','screening_ready'])) ||
+        (staff() && changed(['verified']) && resource.data.role != 'admin'
+          && (admin() || resource.data.role != 'staff')));
+    }
+    match /contacts/{uid} {
+      allow read: if signed() && (uid == me() || staff());
+      allow create,update: if signed() && uid == me() && request.resource.data.keys().hasOnly(['email','phone'])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.phone is string && request.resource.data.phone.size() <= 30;
+    }
+    function canRequest() { return verified() && account(me()).role in ['requester','staff','admin']; }
+    match /requests/{id} {
+      allow read: if signed() && (staff() || me() == resource.data.requester_id);
+      allow create: if canRequest() && request.resource.data.keys().hasOnly(['hospital','district','blood_group','units','urgency','notes','status','requester_id','created_at'])
+        && request.resource.data.requester_id == me() && request.resource.data.created_at == request.time
+        && request.resource.data.hospital is string && request.resource.data.hospital.size() > 0 && request.resource.data.hospital.size() <= 140
+        && district(request.resource.data.district) && group(request.resource.data.blood_group)
+        && request.resource.data.units is int && request.resource.data.units >= 1 && request.resource.data.units <= 100
+        && request.resource.data.notes is string && request.resource.data.notes.size() <= 500
+        && request.resource.data.urgency in ['routine','urgent','critical']
+        && request.resource.data.status == (staff() ? 'open' : 'pending');
+      allow update: if canRequest() && changed(['status']) && (staff() || resource.data.requester_id == me())
+        && ((resource.data.status in ['open','pending'] && request.resource.data.status == 'cancelled') ||
+          (staff() && resource.data.status == 'pending' && request.resource.data.status in ['open','rejected']) ||
+          (staff() && resource.data.status == 'open' && request.resource.data.status == 'fulfilled'));
+    }
+    function bloodRequest(id) { return get(/databases/$(db)/documents/requests/$(id)).data; }
+    function validInvitation(i,id) {
+      let r = bloodRequest(i.request_id);
+      let d = account(i.donor_id);
+      return i.keys().hasOnly(['request_id','requester_id','donor_id','hospital','district','blood_group','urgency','status','created_at'])
+        && id == i.request_id + '_' + i.donor_id && i.created_at == request.time
+        && i.status == 'pending' && r.status == 'open' && i.requester_id == r.requester_id
+        && (staff() || i.requester_id == me()) && i.hospital == r.hospital && i.district == r.district
+        && i.urgency == r.urgency && i.blood_group == r.blood_group
+        && d.role == 'donor' && d.verified && d.available && d.blood_group == r.blood_group;
+    }
+    match /invitations/{id} {
+      allow read: if signed() && (staff() || resource.data.donor_id == me() || resource.data.requester_id == me());
+      allow create: if canRequest() && validInvitation(request.resource.data,id);
+      allow update: if verified() && bloodRequest(resource.data.request_id).status == 'open' &&
+        ((resource.data.donor_id == me() && changed(['status']) && resource.data.status == 'pending'
+          && request.resource.data.status in ['accepted','declined']) ||
+        (staff() && resource.data.status == 'accepted' && !('donation_date' in resource.data)
+          && changed(['donation_date']) && request.resource.data.donation_date is string
+          && request.resource.data.donation_date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')));
+    }
+  }
+}

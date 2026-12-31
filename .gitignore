@@ -1,0 +1,24 @@
+.venv/
+venv/
+node_modules/
+backend/.env
+backend/*.db
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+backend/instance/
+
+# Local account settings and generated files
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+.firebase/
+firebase-debug.log
+CONNECT-FIREBASE.bat
+web-dist/
+frontend/dist/assets/*
+!frontend/dist/assets/index-B__hH3UN.js
+!frontend/dist/assets/index-XMH3qypJ.css
